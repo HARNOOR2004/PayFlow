@@ -1,0 +1,15 @@
+services:
+  db:
+    image: postgres:16
+    container_name: payflow_db
+    environment:
+      POSTGRES_USER: payflow
+      POSTGRES_PASSWORD: payflow123
+      POSTGRES_DB: payflow
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+volumes:
+  pgdata:
