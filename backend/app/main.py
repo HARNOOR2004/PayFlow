@@ -2,9 +2,12 @@ from fastapi import Depends, FastAPI
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.api.routes import customers_router, merchants_router
 from app.db.session import get_db
 
 app = FastAPI(title="PayFlow")
+app.include_router(merchants_router)
+app.include_router(customers_router)
 
 
 @app.get("/health")
