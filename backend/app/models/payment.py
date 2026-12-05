@@ -51,6 +51,7 @@ class Payment(Base):
             PaymentStatus,
             name="payment_status",
             native_enum=False,
+            length=32,
             values_callable=lambda enum_cls: [status.value for status in enum_cls],
         ),
         default=PaymentStatus.CREATED,
