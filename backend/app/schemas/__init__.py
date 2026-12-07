@@ -2,7 +2,7 @@
 
 from app.schemas.customer import CustomerCreate, CustomerRead
 from app.schemas.merchant import MerchantCreate, MerchantCreated, MerchantRead
-from app.schemas.payment import PaymentCreate, PaymentEventRead, PaymentRead
+from app.schemas.payment import PaymentCreate, PaymentEventRead, PaymentRead, ProcessPaymentRequest
 
 __all__ = [
     "CustomerCreate",
@@ -13,4 +13,5 @@ __all__ = [
     "PaymentCreate",
     "PaymentEventRead",
     "PaymentRead",
+    "ProcessPaymentRequest",
 ]

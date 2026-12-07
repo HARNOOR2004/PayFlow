@@ -1,0 +1,58 @@
+"""Shared types for payment provider adapters."""
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from enum import Enum
+
+
+class ProviderStatus(str, Enum):
+    AUTHORIZED = "AUTHORIZED"
+    CAPTURED = "CAPTURED"
+    VOIDED = "VOIDED"
+    DECLINED = "DECLINED"
+
+
+@dataclass(frozen=True)
+class ProviderResult:
+    status: ProviderStatus
+    provider_payment_id: str | None
+    failure_code: str | None = None
+    failure_message: str | None = None
+
+
+class ProviderTimeoutError(Exception):
+    """Raised when a provider response is lost and the outcome is unknown."""
+
+    # A timeout means the provider may or may not have processed the request.
+
+
+class ProviderError(Exception):
+    """Raised for a permanent provider problem, such as an unknown payment id."""
+
+
+class PaymentProvider(ABC):
+    """Interface implemented by payment provider adapters."""
+
+    name: str
+
+    @abstractmethod
+    def authorize(
+        self,
+        *,
+        amount: int,
+        currency: str,
+        payment_method: str,
+        reference: str,
+        idempotency_key: str,
+    ) -> ProviderResult:
+        """Authorize a payment method."""
+
+    @abstractmethod
+    def capture(
+        self, *, provider_payment_id: str, amount: int, idempotency_key: str
+    ) -> ProviderResult:
+        """Capture an authorized payment."""
+
+    @abstractmethod
+    def void(self, *, provider_payment_id: str, idempotency_key: str) -> ProviderResult:
+        """Void an authorized payment."""

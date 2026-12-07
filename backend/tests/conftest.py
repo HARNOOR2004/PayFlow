@@ -12,9 +12,22 @@ from app.core.config import get_settings
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
+from app.providers import get_payment_provider
+from app.providers.mock import MockProvider
 
 
 TEST_DATABASE = "payflow_test"
+
+
+@pytest.fixture
+def mock_provider() -> Generator[MockProvider, None, None]:
+    """Use a fresh provider instance for one API test."""
+    provider = MockProvider()
+    app.dependency_overrides[get_payment_provider] = lambda: provider
+    try:
+        yield provider
+    finally:
+        app.dependency_overrides.pop(get_payment_provider, None)
 
 
 @pytest.fixture(scope="session")
@@ -31,8 +44,11 @@ def test_engine() -> Generator[Engine, None, None]:
 
 
 @pytest.fixture(autouse=True)
-def clean_test_database(test_engine: Engine) -> None:
-    """Clear every model table before each test."""
+def clean_test_database(request: pytest.FixtureRequest) -> None:
+    """Clear every model table for tests that use the database."""
+    if "test_engine" not in request.fixturenames:
+        return
+    test_engine: Engine = request.getfixturevalue("test_engine")
     assert test_engine.url.database == TEST_DATABASE, "Tests must use the payflow_test database"
     table_names = ", ".join(
         test_engine.dialect.identifier_preparer.format_table(table)

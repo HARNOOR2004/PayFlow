@@ -31,6 +31,20 @@ class PaymentCreate(BaseModel):
         return value
 
 
+class ProcessPaymentRequest(BaseModel):
+    """Payment method token accepted for one processing request."""
+
+    payment_method: str = Field(min_length=1, max_length=100)
+
+    @field_validator("payment_method")
+    @classmethod
+    def reject_blank_payment_method(cls, value: str) -> str:
+        """Reject whitespace-only values without changing the provider token."""
+        if not value.strip():
+            raise ValueError("Payment method cannot be blank")
+        return value
+
+
 class PaymentRead(BaseModel):
     """Payment details returned by the API."""
 

@@ -163,6 +163,9 @@ def transition_payment(
     merchant_id: UUID,
     new_status: PaymentStatus,
     reason: str | None,
+    *,
+    provider_name: str | None = None,
+    provider_payment_id: str | None = None,
 ) -> Payment:
     """Atomically change a payment status and append its audit event."""
     payment = db.scalar(
@@ -180,6 +183,16 @@ def transition_payment(
 
     # The expected status is a compare-and-swap guard: only the request that saw
     # this state can update it, so racing requests cannot both append events.
+    update_values: dict[str, object] = {
+        "status": new_status,
+        "version": Payment.version + 1,
+        "updated_at": func.now(),
+    }
+    if provider_name is not None:
+        update_values["provider_name"] = provider_name
+    if provider_payment_id is not None:
+        update_values["provider_payment_id"] = provider_payment_id
+
     statement = (
         update(Payment)
         .where(
@@ -187,11 +200,7 @@ def transition_payment(
             Payment.merchant_id == merchant_id,
             Payment.status == previous_status,
         )
-        .values(
-            status=new_status,
-            version=Payment.version + 1,
-            updated_at=func.now(),
-        )
+        .values(**update_values)
         .returning(Payment.id)
         # Core-style updates bypass mapper version checks; this statement performs
         # the status CAS and version increment itself, then refresh reloads state.

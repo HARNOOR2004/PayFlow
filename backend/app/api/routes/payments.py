@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from typing import Annotated, NoReturn
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -14,16 +14,23 @@ from app.db.session import get_db
 from app.models.merchant import Merchant
 from app.models.payment import Payment, PaymentStatus
 from app.models.payment_event import PaymentEvent
-from app.schemas.payment import PaymentCreate, PaymentEventRead, PaymentRead
+from app.providers import get_payment_provider
+from app.providers.base import PaymentProvider, ProviderError
+from app.schemas.payment import PaymentCreate, PaymentEventRead, PaymentRead, ProcessPaymentRequest
 from app.services.payments import (
     ConcurrentUpdateError,
     CustomerNotFoundError,
     InvalidTransitionError,
     PaymentNotFoundError,
     create_payment_idempotent,
-    transition_payment,
 )
 from app.services.idempotency import IdempotencyInProgressError, IdempotencyKeyReuseError
+from app.services.payment_processing import (
+    PaymentInProcessingError,
+    cancel_payment_with_provider,
+    capture_payment,
+    process_payment,
+)
 
 
 router = APIRouter(prefix="/payments", tags=["payments"])
@@ -41,6 +48,10 @@ def _raise_payment_http_error(error: Exception) -> NoReturn:
         raise HTTPException(status_code=422, detail=str(error)) from error
     if isinstance(error, IdempotencyInProgressError):
         raise HTTPException(status_code=409, detail=str(error)) from error
+    if isinstance(error, PaymentInProcessingError):
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    if isinstance(error, ProviderError):
+        raise HTTPException(status_code=502, detail="Payment provider error") from error
     raise error
 
 
@@ -84,6 +95,61 @@ def post_payment(
         IdempotencyInProgressError,
         IdempotencyKeyReuseError,
         PaymentNotFoundError,
+    ) as exc:
+        _raise_payment_http_error(exc)
+
+
+@router.post(
+    "/{payment_id}/process",
+    response_model=PaymentRead,
+    responses={202: {"model": PaymentRead}},
+)
+def process_payment_route(
+    payment_id: UUID,
+    payload: ProcessPaymentRequest,
+    merchant: Annotated[Merchant, Depends(get_current_merchant)],
+    db: Annotated[Session, Depends(get_db)],
+    provider: Annotated[PaymentProvider, Depends(get_payment_provider)],
+    response: Response,
+) -> Payment:
+    """Submit a created payment for provider authorization."""
+    try:
+        outcome = process_payment(db, provider, merchant.id, payment_id, payload.payment_method)
+        if not outcome.outcome_known:
+            response.status_code = status.HTTP_202_ACCEPTED
+        return outcome.payment
+    except (
+        ConcurrentUpdateError,
+        InvalidTransitionError,
+        PaymentNotFoundError,
+        ProviderError,
+    ) as exc:
+        _raise_payment_http_error(exc)
+
+
+@router.post(
+    "/{payment_id}/capture",
+    response_model=PaymentRead,
+    responses={202: {"model": PaymentRead}},
+)
+def capture_payment_route(
+    payment_id: UUID,
+    merchant: Annotated[Merchant, Depends(get_current_merchant)],
+    db: Annotated[Session, Depends(get_db)],
+    provider: Annotated[PaymentProvider, Depends(get_payment_provider)],
+    response: Response,
+) -> Payment:
+    """Capture an authorized payment through the provider."""
+    try:
+        outcome = capture_payment(db, provider, merchant.id, payment_id)
+        if not outcome.outcome_known:
+            response.status_code = status.HTTP_202_ACCEPTED
+        return outcome.payment
+    except (
+        ConcurrentUpdateError,
+        InvalidTransitionError,
+        PaymentNotFoundError,
+        ProviderError,
     ) as exc:
         _raise_payment_http_error(exc)
 
@@ -151,20 +217,21 @@ def cancel_payment(
     payment_id: UUID,
     merchant: Annotated[Merchant, Depends(get_current_merchant)],
     db: Annotated[Session, Depends(get_db)],
+    provider: Annotated[PaymentProvider, Depends(get_payment_provider)],
+    response: Response,
 ) -> Payment:
-    """Cancel a payment when its current status allows that transition."""
+    """Cancel a payment and void any provider authorization."""
     try:
-        return transition_payment(
-            db,
-            payment_id=payment_id,
-            merchant_id=merchant.id,
-            new_status=PaymentStatus.CANCELLED,
-            reason="Cancelled by merchant",
-        )
+        outcome = cancel_payment_with_provider(db, provider, merchant.id, payment_id)
+        if not outcome.outcome_known:
+            response.status_code = status.HTTP_202_ACCEPTED
+        return outcome.payment
     except (
         ConcurrentUpdateError,
         CustomerNotFoundError,
         InvalidTransitionError,
+        PaymentInProcessingError,
         PaymentNotFoundError,
+        ProviderError,
     ) as exc:
         _raise_payment_http_error(exc)
