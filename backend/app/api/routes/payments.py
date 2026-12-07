@@ -4,7 +4,8 @@ from collections.abc import Sequence
 from typing import Annotated, NoReturn
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -19,9 +20,10 @@ from app.services.payments import (
     CustomerNotFoundError,
     InvalidTransitionError,
     PaymentNotFoundError,
-    create_payment,
+    create_payment_idempotent,
     transition_payment,
 )
+from app.services.idempotency import IdempotencyInProgressError, IdempotencyKeyReuseError
 
 
 router = APIRouter(prefix="/payments", tags=["payments"])
@@ -35,19 +37,54 @@ def _raise_payment_http_error(error: Exception) -> NoReturn:
         raise HTTPException(status_code=409, detail=str(error)) from error
     if isinstance(error, ConcurrentUpdateError):
         raise HTTPException(status_code=409, detail="Payment was updated concurrently; retry") from error
+    if isinstance(error, IdempotencyKeyReuseError):
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    if isinstance(error, IdempotencyInProgressError):
+        raise HTTPException(status_code=409, detail=str(error)) from error
     raise error
 
 
-@router.post("", response_model=PaymentRead, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    response_model=PaymentRead,
+    status_code=status.HTTP_201_CREATED,
+    openapi_extra={
+        "parameters": [
+            {
+                "name": "Idempotency-Key",
+                "in": "header",
+                "required": True,
+                "schema": {"type": "string", "maxLength": 255},
+            }
+        ]
+    },
+)
 def post_payment(
     payload: PaymentCreate,
     merchant: Annotated[Merchant, Depends(get_current_merchant)],
     db: Annotated[Session, Depends(get_db)],
-) -> Payment:
+    idempotency_key: Annotated[
+        str | None, Header(alias="Idempotency-Key", include_in_schema=False)
+    ] = None,
+) -> JSONResponse:
     """Create a payment and its initial audit event."""
+    if idempotency_key is None or not idempotency_key.strip():
+        raise HTTPException(status_code=400, detail="Idempotency-Key header is required and cannot be blank")
+    if len(idempotency_key) > 255:
+        raise HTTPException(status_code=400, detail="Idempotency-Key header must be at most 255 characters")
     try:
-        return create_payment(db, merchant, payload)
-    except (CustomerNotFoundError, PaymentNotFoundError) as exc:
+        result = create_payment_idempotent(db, merchant, payload, idempotency_key)
+        return JSONResponse(
+            status_code=result.status_code,
+            content=result.body,
+            headers={"Idempotent-Replayed": "true" if result.replayed else "false"},
+        )
+    except (
+        CustomerNotFoundError,
+        IdempotencyInProgressError,
+        IdempotencyKeyReuseError,
+        PaymentNotFoundError,
+    ) as exc:
         _raise_payment_http_error(exc)
 
 

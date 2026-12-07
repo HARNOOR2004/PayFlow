@@ -1,5 +1,7 @@
 """API tests for payment creation, listing, and merchant isolation."""
 
+from uuid import uuid4
+
 import pytest
 from fastapi.testclient import TestClient
 from httpx import Response
@@ -12,11 +14,20 @@ def signup(client: TestClient, name: str, email: str) -> str:
     return response.json()["api_key"]
 
 
-def create_payment(client: TestClient, api_key: str, **fields: object) -> Response:
+def create_payment(
+    client: TestClient,
+    api_key: str,
+    *,
+    idempotency_key: str | None = None,
+    **fields: object,
+) -> Response:
     """Post a payment payload using a merchant API key."""
     return client.post(
         "/payments",
-        headers={"Authorization": f"Bearer {api_key}"},
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Idempotency-Key": idempotency_key if idempotency_key is not None else str(uuid4()),
+        },
         json=fields,
     )
 
@@ -114,7 +125,7 @@ def test_payment_accepts_customer_of_same_merchant(client: TestClient) -> None:
 
     response = client.post(
         "/payments",
-        headers=headers,
+        headers={**headers, "Idempotency-Key": str(uuid4())},
         json={
             "order_id": "order-1",
             "amount": 100,
@@ -139,7 +150,7 @@ def test_cancel_payment_writes_event_and_rejects_second_cancel(client: TestClien
     headers = {"Authorization": f"Bearer {api_key}"}
     created = client.post(
         "/payments",
-        headers=headers,
+        headers={**headers, "Idempotency-Key": str(uuid4())},
         json={"order_id": "order-1", "amount": 100},
     )
     payment_id = created.json()["id"]
@@ -166,7 +177,7 @@ def test_payment_list_supports_pagination_and_status_filter(client: TestClient) 
     for number in range(3):
         response = client.post(
             "/payments",
-            headers=headers,
+            headers={**headers, "Idempotency-Key": str(uuid4())},
             json={"order_id": f"order-{number}", "amount": 100 + number},
         )
         assert response.status_code == 201
