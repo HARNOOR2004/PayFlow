@@ -95,6 +95,29 @@ def test_invalid_transition_changes_nothing(db_session: Session) -> None:
     assert event_count == 1
 
 
+def test_wrong_expected_status_changes_nothing(db_session: Session) -> None:
+    """A stale caller decision is rejected before changing state or adding an event."""
+    merchant, payment = create_test_payment(db_session)
+
+    with pytest.raises(ConcurrentUpdateError):
+        transition_payment(
+            db_session,
+            payment.id,
+            merchant.id,
+            PaymentStatus.PENDING,
+            reason="Stale transition",
+            expected_status=PaymentStatus.AUTHORIZED,
+        )
+
+    db_session.refresh(payment)
+    event_count = db_session.scalar(
+        select(func.count()).select_from(PaymentEvent).where(PaymentEvent.payment_id == payment.id)
+    )
+    assert payment.status == PaymentStatus.CREATED
+    assert payment.version == 1
+    assert event_count == 1
+
+
 def test_concurrent_transitions_write_only_one_event(test_engine: Engine) -> None:
     """Two racing state changes result in one winner and one audit event."""
     with Session(test_engine) as setup_session:

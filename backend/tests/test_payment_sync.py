@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 from httpx import Response
 from sqlalchemy import select, text
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from app.main import app
@@ -15,6 +16,7 @@ from app.models.payment_event import PaymentEvent
 from app.providers import get_payment_provider
 from app.providers.base import ProviderError, ProviderResult, ProviderTimeoutError
 from app.providers.mock import MockProvider
+from app.services.payments import transition_payment
 
 
 class TimeoutLookupProvider(MockProvider):
@@ -47,6 +49,31 @@ class ErrorAuthorizeProvider(MockProvider):
     ) -> ProviderResult:
         self.calls.append(("authorize", idempotency_key))
         raise RuntimeError("boom")
+
+
+class RacingLookupProvider(MockProvider):
+    """Change the payment through another session before returning no record."""
+
+    def __init__(self, engine: Engine) -> None:
+        super().__init__()
+        self.engine = engine
+
+    def lookup(self, *, reference: str) -> ProviderResult | None:
+        self.calls.append(("lookup", reference))
+        payment_id = UUID(reference)
+        with Session(self.engine) as session:
+            payment = session.get(Payment, payment_id)
+            assert payment is not None
+            transition_payment(
+                session,
+                payment_id,
+                payment.merchant_id,
+                PaymentStatus.AUTHORIZED,
+                reason="Authorized by provider",
+                provider_payment_id="mock_race_authorization",
+                expected_status=PaymentStatus.PENDING,
+            )
+        return None
 
 
 def signup(client: TestClient, name: str, email: str) -> str:
@@ -313,3 +340,31 @@ def test_unexpected_authorize_error_returns_unknown_without_leaking_token(
     assert token not in caplog.text
     assert "RuntimeError" in caplog.text
     assert provider.calls == [("authorize", f"{payment['id']}:authorize")]
+
+
+def test_sync_does_not_overwrite_a_concurrent_authorization(
+    client: TestClient,
+    db_session: Session,
+    mock_provider: MockProvider,
+    test_engine: Engine,
+) -> None:
+    """A stale lookup result cannot replace a payment changed by another session."""
+    provider = RacingLookupProvider(test_engine)
+    override_provider(provider)
+    api_key = signup(client, "Merchant A", "sync-race@example.com")
+    payment = create_payment(client, api_key)
+    payment_id = payment["id"]
+    assert process(client, api_key, payment_id).status_code == 202
+    age_payment(db_session, payment_id)
+
+    response = sync(client, api_key, payment_id)
+    events = payment_events(db_session, payment_id)
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "AUTHORIZED"
+    assert [event.new_status for event in events] == [
+        PaymentStatus.CREATED,
+        PaymentStatus.PENDING,
+        PaymentStatus.AUTHORIZED,
+    ]
+    assert provider.calls[-1] == ("lookup", payment_id)

@@ -17,6 +17,7 @@ from app.providers.base import (
     ProviderTimeoutError,
 )
 from app.services.payment_state import can_transition
+from app.services.ledger import post_capture_entries
 from app.services.payments import (
     ConcurrentUpdateError,
     InvalidTransitionError,
@@ -114,6 +115,7 @@ def process_payment(
             PaymentStatus.AUTHORIZED,
             reason="Authorized by provider",
             provider_payment_id=result.provider_payment_id,
+            expected_status=PaymentStatus.PENDING,
         )
         return ProcessingOutcome(payment=updated, outcome_known=True)
     if result.status == ProviderStatus.DECLINED:
@@ -124,6 +126,7 @@ def process_payment(
             merchant_id,
             PaymentStatus.FAILED,
             reason=reason,
+            expected_status=PaymentStatus.PENDING,
         )
         return ProcessingOutcome(payment=updated, outcome_known=True)
     raise ProviderError("Provider returned an unexpected authorization result")
@@ -167,6 +170,10 @@ def capture_payment(
         merchant_id,
         PaymentStatus.CAPTURED,
         reason="Captured",
+        expected_status=PaymentStatus.AUTHORIZED,
+        in_transaction=lambda session, current_payment: post_capture_entries(
+            session, current_payment
+        ),
     )
     return ProcessingOutcome(payment=updated, outcome_known=True)
 
@@ -220,6 +227,7 @@ def cancel_payment_with_provider(
         merchant_id,
         PaymentStatus.CANCELLED,
         reason="Cancelled by merchant; authorization voided",
+        expected_status=PaymentStatus.AUTHORIZED,
     )
     return ProcessingOutcome(payment=updated, outcome_known=True)
 
@@ -279,6 +287,7 @@ def sync_payment(
             new_status,
             reason=reason,
             provider_payment_id=provider_payment_id,
+            expected_status=PaymentStatus.PENDING,
         )
         return ProcessingOutcome(payment=updated, outcome_known=True)
     except (ConcurrentUpdateError, InvalidTransitionError):

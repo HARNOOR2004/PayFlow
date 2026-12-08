@@ -1,5 +1,6 @@
 """Database operations for payments and their status audit events."""
 
+from collections.abc import Callable
 from uuid import UUID
 
 from sqlalchemy import func, select, update
@@ -166,6 +167,8 @@ def transition_payment(
     *,
     provider_name: str | None = None,
     provider_payment_id: str | None = None,
+    expected_status: PaymentStatus | None = None,
+    in_transaction: Callable[[Session, Payment], None] | None = None,
 ) -> Payment:
     """Atomically change a payment status and append its audit event."""
     payment = db.scalar(
@@ -176,6 +179,11 @@ def transition_payment(
     )
     if payment is None:
         raise PaymentNotFoundError("Payment not found")
+
+    if expected_status is not None and payment.status != expected_status:
+        # The caller may have decided before a provider call while the saved state changed.
+        db.rollback()
+        raise ConcurrentUpdateError("Payment status changed before transition")
 
     previous_status = payment.status
     if not can_transition(previous_status, new_status):
@@ -219,6 +227,14 @@ def transition_payment(
             reason=reason,
         )
     )
-    db.commit()
+    if in_transaction is None:
+        db.commit()
+    else:
+        try:
+            in_transaction(db, payment)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
     db.refresh(payment)
     return payment
