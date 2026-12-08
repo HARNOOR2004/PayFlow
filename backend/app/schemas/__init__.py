@@ -4,6 +4,7 @@ from app.schemas.customer import CustomerCreate, CustomerRead
 from app.schemas.ledger import LedgerEntryRead, MerchantBalanceRead
 from app.schemas.merchant import MerchantCreate, MerchantCreated, MerchantRead
 from app.schemas.payment import PaymentCreate, PaymentEventRead, PaymentRead, ProcessPaymentRequest
+from app.schemas.webhook import MockWebhookEvent
 
 __all__ = [
     "CustomerCreate",
@@ -17,4 +18,5 @@ __all__ = [
     "PaymentEventRead",
     "PaymentRead",
     "ProcessPaymentRequest",
+    "MockWebhookEvent",
 ]

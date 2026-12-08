@@ -14,6 +14,9 @@ class Settings(BaseSettings):
 
     DATABASE_URL: str
     PENDING_SYNC_MIN_AGE_SECONDS: int = 60
+    # Real secrets must come from .env and must never be committed.
+    WEBHOOK_SECRET: str = "whsec_dev_only_change_me"
+    WEBHOOK_TOLERANCE_SECONDS: int = 300
 
     model_config = SettingsConfigDict(
         env_file=BACKEND_DIR / ".env",

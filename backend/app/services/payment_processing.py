@@ -64,6 +64,23 @@ def _get_payment(db: Session, merchant_id: UUID, payment_id: UUID) -> Payment:
     return payment
 
 
+def _complete_capture(
+    db: Session, payment_id: UUID, merchant_id: UUID, reason: str
+) -> Payment:
+    """Apply the shared capture transition and its atomic ledger posting."""
+    return transition_payment(
+        db,
+        payment_id,
+        merchant_id,
+        PaymentStatus.CAPTURED,
+        reason=reason,
+        expected_status=PaymentStatus.AUTHORIZED,
+        in_transaction=lambda session, current_payment: post_capture_entries(
+            session, current_payment
+        ),
+    )
+
+
 def process_payment(
     db: Session,
     provider: PaymentProvider,
@@ -164,17 +181,7 @@ def capture_payment(
 
     if result.status != ProviderStatus.CAPTURED:
         raise ProviderError("Provider returned an unexpected capture result")
-    updated = transition_payment(
-        db,
-        payment_id,
-        merchant_id,
-        PaymentStatus.CAPTURED,
-        reason="Captured",
-        expected_status=PaymentStatus.AUTHORIZED,
-        in_transaction=lambda session, current_payment: post_capture_entries(
-            session, current_payment
-        ),
-    )
+    updated = _complete_capture(db, payment_id, merchant_id, "Captured")
     return ProcessingOutcome(payment=updated, outcome_known=True)
 
 

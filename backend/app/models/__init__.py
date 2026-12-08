@@ -12,6 +12,7 @@ from app.models.ledger import (
 from app.models.merchant import Merchant
 from app.models.payment import Payment, PaymentStatus
 from app.models.payment_event import PaymentEvent
+from app.models.webhook_event import WebhookEvent, WebhookEventStatus
 
 __all__ = [
     "Customer",
@@ -26,4 +27,6 @@ __all__ = [
     "Payment",
     "PaymentEvent",
     "PaymentStatus",
+    "WebhookEvent",
+    "WebhookEventStatus",
 ]
