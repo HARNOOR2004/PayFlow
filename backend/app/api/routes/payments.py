@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_merchant
+from app.core.config import get_settings
 from app.db.session import get_db
 from app.models.merchant import Merchant
 from app.models.payment import Payment, PaymentStatus
@@ -27,9 +28,11 @@ from app.services.payments import (
 from app.services.idempotency import IdempotencyInProgressError, IdempotencyKeyReuseError
 from app.services.payment_processing import (
     PaymentInProcessingError,
+    PaymentTooRecentError,
     cancel_payment_with_provider,
     capture_payment,
     process_payment,
+    sync_payment,
 )
 
 
@@ -50,6 +53,11 @@ def _raise_payment_http_error(error: Exception) -> NoReturn:
         raise HTTPException(status_code=409, detail=str(error)) from error
     if isinstance(error, PaymentInProcessingError):
         raise HTTPException(status_code=409, detail=str(error)) from error
+    if isinstance(error, PaymentTooRecentError):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Payment is too recent to sync; wait {error.seconds_to_wait} seconds",
+        ) from error
     if isinstance(error, ProviderError):
         raise HTTPException(status_code=502, detail="Payment provider error") from error
     raise error
@@ -149,6 +157,38 @@ def capture_payment_route(
         ConcurrentUpdateError,
         InvalidTransitionError,
         PaymentNotFoundError,
+        ProviderError,
+    ) as exc:
+        _raise_payment_http_error(exc)
+
+
+@router.post(
+    "/{payment_id}/sync",
+    response_model=PaymentRead,
+    responses={202: {"model": PaymentRead}, 409: {"description": "Payment is too recent to sync"}},
+)
+def sync_payment_route(
+    payment_id: UUID,
+    merchant: Annotated[Merchant, Depends(get_current_merchant)],
+    db: Annotated[Session, Depends(get_db)],
+    provider: Annotated[PaymentProvider, Depends(get_payment_provider)],
+    response: Response,
+) -> Payment:
+    """Resolve an aged pending payment using the provider's lookup result."""
+    try:
+        outcome = sync_payment(
+            db,
+            provider,
+            merchant.id,
+            payment_id,
+            get_settings().PENDING_SYNC_MIN_AGE_SECONDS,
+        )
+        if not outcome.outcome_known:
+            response.status_code = status.HTTP_202_ACCEPTED
+        return outcome.payment
+    except (
+        PaymentNotFoundError,
+        PaymentTooRecentError,
         ProviderError,
     ) as exc:
         _raise_payment_http_error(exc)

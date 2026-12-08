@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     """Settings shared by the API and database migrations."""
 
     DATABASE_URL: str
+    PENDING_SYNC_MIN_AGE_SECONDS: int = 60
 
     model_config = SettingsConfigDict(
         env_file=BACKEND_DIR / ".env",

@@ -56,3 +56,11 @@ class PaymentProvider(ABC):
     @abstractmethod
     def void(self, *, provider_payment_id: str, idempotency_key: str) -> ProviderResult:
         """Void an authorized payment."""
+
+    @abstractmethod
+    def lookup(self, *, reference: str) -> ProviderResult | None:
+        """Return the provider record associated with a payment reference.
+
+        None means the provider never saw the request. Only act on that result
+        after enough time has passed for any in-flight request to finish.
+        """
