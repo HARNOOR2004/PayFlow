@@ -7,6 +7,7 @@ from app.api.routes import (
     ledger_router,
     merchants_router,
     payments_router,
+    refunds_router,
     webhooks_router,
 )
 from app.db.session import get_db
@@ -15,6 +16,7 @@ app = FastAPI(title="PayFlow")
 app.include_router(merchants_router)
 app.include_router(customers_router)
 app.include_router(payments_router)
+app.include_router(refunds_router)
 app.include_router(ledger_router)
 app.include_router(webhooks_router)
 

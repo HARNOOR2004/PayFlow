@@ -10,14 +10,17 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.models.payment import Payment, PaymentStatus
+from app.models.refund import Refund, RefundStatus
 from app.models.webhook_event import WebhookEvent, WebhookEventStatus
 from app.schemas.webhook import MockWebhookEvent
+from app.services.ledger import post_refund_entries
 from app.services.payment_processing import _complete_capture
 from app.services.payments import (
     ConcurrentUpdateError,
     InvalidTransitionError,
     transition_payment,
 )
+from app.services.refunds import ConcurrentRefundUpdateError, transition_refund
 
 
 WebhookOutcome = Literal["processed", "duplicate", "ignored", "retry", "conflict"]
@@ -80,12 +83,21 @@ def _record_result(
     detail: str | None,
     outcome: WebhookOutcome,
     http_status: int,
+    payment_id: UUID | None = None,
+    set_payment_id: bool = False,
 ) -> WebhookResult:
     """Save the processing result after the payment action completes."""
+    values: dict[str, object] = {
+        "status": status,
+        "detail": detail,
+        "processed_at": func.now(),
+    }
+    if set_payment_id:
+        values["payment_id"] = payment_id
     db.execute(
         update(WebhookEvent)
         .where(WebhookEvent.id == event_row_id)
-        .values(status=status, detail=detail, processed_at=func.now())
+        .values(**values)
     )
     db.commit()
     return WebhookResult(outcome=outcome, http_status=http_status)
@@ -101,6 +113,33 @@ def _decision(event_type: str, status: PaymentStatus) -> tuple[Action, str | Non
     if action == "conflict":
         return action, f"{event_type} conflicts with payment status {status.value}"
     return action, None
+
+
+def _refund_decision(event_type: str, status: RefundStatus) -> tuple[Action, str | None]:
+    """Choose an action for a refund status and its provider event."""
+    decisions: dict[str, dict[RefundStatus, Action]] = {
+        "refund.succeeded": {
+            RefundStatus.PENDING: "apply",
+            RefundStatus.SUCCEEDED: "ignore",
+            RefundStatus.FAILED: "conflict",
+        },
+        "refund.failed": {
+            RefundStatus.PENDING: "apply",
+            RefundStatus.FAILED: "ignore",
+            RefundStatus.SUCCEEDED: "conflict",
+        },
+    }
+    action = decisions[event_type][status]
+    if action == "ignore":
+        return action, "already applied or superseded"
+    if action == "conflict":
+        return action, f"{event_type} conflicts with refund status {status.value}"
+    return action, None
+
+
+def _load_refund(db: Session, refund_id: UUID) -> Refund | None:
+    """Load a refund by its provider reference without merchant scoping."""
+    return db.scalar(select(Refund).where(Refund.id == refund_id))
 
 
 def _apply_event(
@@ -135,6 +174,30 @@ def _apply_event(
     )
 
 
+def _apply_refund_event(
+    db: Session, event: MockWebhookEvent, refund: Refund
+) -> None:
+    """Apply a refund event with its compare-and-swap state change."""
+    if event.type == "refund.succeeded":
+        transition_refund(
+            db,
+            refund.id,
+            refund.merchant_id,
+            RefundStatus.SUCCEEDED,
+            expected_status=RefundStatus.PENDING,
+            provider_refund_id=event.provider_refund_id,
+            in_transaction=post_refund_entries,
+        )
+    else:
+        transition_refund(
+            db,
+            refund.id,
+            refund.merchant_id,
+            RefundStatus.FAILED,
+            expected_status=RefundStatus.PENDING,
+        )
+
+
 def handle_webhook(
     db: Session,
     provider_name: str,
@@ -142,13 +205,14 @@ def handle_webhook(
     raw_payload: dict[str, object],
 ) -> WebhookResult:
     """Save a delivery once, then apply or classify it safely."""
+    is_refund_event = event.type.startswith("refund.")
     claim = (
         insert(WebhookEvent)
         .values(
             provider=provider_name,
             event_id=event.event_id,
             event_type=event.type,
-            payment_id=event.reference,
+            payment_id=None if is_refund_event else event.reference,
             payload=raw_payload,
             status=WebhookEventStatus.RECEIVED,
         )
@@ -184,6 +248,67 @@ def handle_webhook(
             db.rollback()
 
         for attempt in range(2):
+            if is_refund_event:
+                refund = _load_refund(db, event.reference)
+                if refund is None:
+                    return _record_result(
+                        db,
+                        event_row_id,
+                        WebhookEventStatus.IGNORED,
+                        "unknown refund",
+                        "ignored",
+                        200,
+                    )
+
+                # Link the refund notification to its payment for merchant-side history.
+                db.execute(
+                    update(WebhookEvent)
+                    .where(WebhookEvent.id == event_row_id)
+                    .values(payment_id=refund.payment_id)
+                )
+                action, detail = _refund_decision(event.type, refund.status)
+                if action == "ignore":
+                    return _record_result(
+                        db,
+                        event_row_id,
+                        WebhookEventStatus.IGNORED,
+                        detail,
+                        "ignored",
+                        200,
+                        payment_id=refund.payment_id,
+                        set_payment_id=True,
+                    )
+                if action == "conflict":
+                    # Reconciliation will handle provider state that conflicts with our refund.
+                    return _record_result(
+                        db,
+                        event_row_id,
+                        WebhookEventStatus.CONFLICT,
+                        detail,
+                        "conflict",
+                        200,
+                        payment_id=refund.payment_id,
+                        set_payment_id=True,
+                    )
+
+                try:
+                    _apply_refund_event(db, event, refund)
+                    return _record_result(
+                        db,
+                        event_row_id,
+                        WebhookEventStatus.PROCESSED,
+                        f"Webhook {event.type}",
+                        "processed",
+                        200,
+                        payment_id=refund.payment_id,
+                        set_payment_id=True,
+                    )
+                except ConcurrentRefundUpdateError:
+                    db.rollback()
+                    if attempt == 0:
+                        continue
+                continue
+
             payment = _load_payment(db, event.reference)
             if payment is None:
                 return _record_result(
@@ -221,27 +346,38 @@ def handle_webhook(
                     # Re-read once because sync or another webhook may have won the race.
                     continue
 
-        payment = _load_payment(db, event.reference)
-        status_text = payment.status.value if payment is not None else "unknown"
+        if is_refund_event:
+            refund = _load_refund(db, event.reference)
+            status_text = refund.status.value if refund is not None else "unknown"
+            detail = f"refund changed during processing; current status is {status_text}"
+        else:
+            payment = _load_payment(db, event.reference)
+            status_text = payment.status.value if payment is not None else "unknown"
+            detail = f"payment changed during processing; current status is {status_text}"
         return _record_result(
             db,
             event_row_id,
             WebhookEventStatus.FAILED,
-            f"payment changed during processing; current status is {status_text}",
+            detail,
             "retry",
             409,
         )
     except Exception as exc:
         db.rollback()
         if event_row_id is not None:
+            failure_values: dict[str, object] = {
+                "status": WebhookEventStatus.FAILED,
+                "detail": type(exc).__name__,
+                "processed_at": datetime.now(timezone.utc),
+            }
+            if is_refund_event:
+                refund = _load_refund(db, event.reference)
+                if refund is not None:
+                    failure_values["payment_id"] = refund.payment_id
             db.execute(
                 update(WebhookEvent)
                 .where(WebhookEvent.id == event_row_id)
-                .values(
-                    status=WebhookEventStatus.FAILED,
-                    detail=type(exc).__name__,
-                    processed_at=datetime.now(timezone.utc),
-                )
+                .values(**failure_values)
             )
             db.commit()
         raise

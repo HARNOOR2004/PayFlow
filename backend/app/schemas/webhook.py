@@ -15,9 +15,13 @@ class MockWebhookEvent(BaseModel):
         "payment.declined",
         "payment.captured",
         "payment.voided",
+        "refund.succeeded",
+        "refund.failed",
     ]
     reference: UUID
     provider_payment_id: str | None = None
+    # For refund events, reference is the PayFlow refund id.
+    provider_refund_id: str | None = None
 
     model_config = ConfigDict(extra="ignore")
 

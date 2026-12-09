@@ -22,6 +22,8 @@ EVENT_TYPES = (
     "payment.declined",
     "payment.captured",
     "payment.voided",
+    "refund.succeeded",
+    "refund.failed",
 )
 
 
@@ -31,10 +33,18 @@ def main() -> None:
     parser.add_argument("--payment-id", required=True)
     parser.add_argument("--type", required=True, choices=EVENT_TYPES)
     parser.add_argument("--provider-payment-id")
+    parser.add_argument("--refund-id")
     parser.add_argument("--event-id", default=f"evt_{uuid.uuid4().hex}")
     parser.add_argument("--url", default="http://127.0.0.1:8000/webhooks/mock")
     args = parser.parse_args()
 
+    is_refund = args.type.startswith("refund.")
+    if is_refund and args.refund_id is None:
+        parser.error("--refund-id is required for refund events")
+    if not is_refund and args.refund_id is not None:
+        parser.error("--refund-id is only used with refund events")
+
+    reference = args.refund_id if is_refund else args.payment_id
     provider_payment_id = args.provider_payment_id
     if args.type == "payment.authorized" and provider_payment_id is None:
         provider_payment_id = f"mock_pay_{UUID(args.payment_id).hex}"
@@ -42,7 +52,7 @@ def main() -> None:
     payload = {
         "event_id": args.event_id,
         "type": args.type,
-        "reference": args.payment_id,
+        "reference": reference,
         "provider_payment_id": provider_payment_id,
     }
     body = json.dumps(payload, separators=(",", ":")).encode()

@@ -10,6 +10,7 @@ class ProviderStatus(str, Enum):
     CAPTURED = "CAPTURED"
     VOIDED = "VOIDED"
     DECLINED = "DECLINED"
+    REFUNDED = "REFUNDED"
 
 
 @dataclass(frozen=True)
@@ -18,12 +19,14 @@ class ProviderResult:
     provider_payment_id: str | None
     failure_code: str | None = None
     failure_message: str | None = None
+    provider_refund_id: str | None = None
 
 
 class ProviderTimeoutError(Exception):
-    """Raised when a provider response is lost and the outcome is unknown."""
+    """Raised when a provider response is lost and the outcome is unknown.
 
-    # A timeout means the provider may or may not have processed the request.
+    A timeout means the provider may or may not have processed the request.
+    """
 
 
 class ProviderError(Exception):
@@ -64,3 +67,14 @@ class PaymentProvider(ABC):
         None means the provider never saw the request. Only act on that result
         after enough time has passed for any in-flight request to finish.
         """
+
+    @abstractmethod
+    def refund(
+        self,
+        *,
+        provider_payment_id: str,
+        amount: int,
+        reference: str,
+        idempotency_key: str,
+    ) -> ProviderResult:
+        """Refund part or all of a captured provider payment."""

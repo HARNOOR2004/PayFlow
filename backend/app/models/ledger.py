@@ -41,6 +41,7 @@ class LedgerDirection(str, Enum):
 
 class LedgerTransactionType(str, Enum):
     CAPTURE = "CAPTURE"
+    REFUND = "REFUND"
 
 
 def _ledger_enum(enum_type: type[Enum], name: str) -> SqlEnum:

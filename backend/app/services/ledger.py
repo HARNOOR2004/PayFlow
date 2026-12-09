@@ -13,6 +13,7 @@ from app.models.ledger import (
     LedgerTransactionType,
 )
 from app.models.payment import Payment
+from app.models.refund import Refund
 from app.schemas.ledger import MerchantBalanceRead
 from app.services.payments import PaymentNotFoundError
 
@@ -45,6 +46,41 @@ def post_capture_entries(db: Session, payment: Payment) -> LedgerTransaction:
                 direction=LedgerDirection.CREDIT,
                 amount=payment.amount,
                 currency=payment.currency,
+            ),
+        ]
+    )
+    db.flush()
+    return transaction
+
+
+def post_refund_entries(db: Session, refund: Refund) -> LedgerTransaction:
+    """Add the balanced reverse entries for one successful refund."""
+    transaction = LedgerTransaction(
+        payment_id=refund.payment_id,
+        merchant_id=refund.merchant_id,
+        type=LedgerTransactionType.REFUND,
+        reference=f"refund:{refund.id}",
+        description="Refund succeeded",
+    )
+    db.add(transaction)
+    db.flush()
+    db.add_all(
+        [
+            LedgerEntry(
+                transaction_id=transaction.id,
+                account_type=LedgerAccountType.MERCHANT_PAYABLE,
+                merchant_id=refund.merchant_id,
+                direction=LedgerDirection.DEBIT,
+                amount=refund.amount,
+                currency=refund.currency,
+            ),
+            LedgerEntry(
+                transaction_id=transaction.id,
+                account_type=LedgerAccountType.PSP_CLEARING,
+                merchant_id=None,
+                direction=LedgerDirection.CREDIT,
+                amount=refund.amount,
+                currency=refund.currency,
             ),
         ]
     )

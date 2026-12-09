@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from threading import Lock
+from typing import Literal
 from uuid import uuid4
 
 from app.providers.base import (
@@ -27,9 +28,12 @@ class MockProvider(PaymentProvider):
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []
         self._payments: dict[str, ProviderStatus] = {}
+        self._captured_amounts: dict[str, int] = {}
+        self._refunded_amounts: dict[str, int] = {}
         self._results: dict[str, ProviderResult] = {}
         self._references: dict[str, _InternalPayment] = {}
         self._lock = Lock()
+        self.simulate_next_refund: Literal["timeout", "decline"] | None = None
 
     def authorize(
         self,
@@ -87,7 +91,6 @@ class MockProvider(PaymentProvider):
         self, *, provider_payment_id: str, amount: int, idempotency_key: str
     ) -> ProviderResult:
         """Capture a payment once and replay results by key."""
-        del amount
         with self._lock:
             self.calls.append(("capture", idempotency_key))
             stored = self._results.get(idempotency_key)
@@ -99,11 +102,67 @@ class MockProvider(PaymentProvider):
             if current == ProviderStatus.VOIDED:
                 raise ProviderError("Cannot capture a voided payment")
             self._payments[provider_payment_id] = ProviderStatus.CAPTURED
+            self._captured_amounts[provider_payment_id] = amount
             result = ProviderResult(ProviderStatus.CAPTURED, provider_payment_id)
             self._results[idempotency_key] = result
             for record in self._references.values():
                 if record.provider_payment_id == provider_payment_id:
                     record.status = ProviderStatus.CAPTURED
+            return result
+
+    def refund(
+        self,
+        *,
+        provider_payment_id: str,
+        amount: int,
+        reference: str,
+        idempotency_key: str,
+    ) -> ProviderResult:
+        """Refund a captured amount once for one idempotency key."""
+        del reference
+        with self._lock:
+            self.calls.append(("refund", idempotency_key))
+            stored = self._results.get(idempotency_key)
+            if stored is not None:
+                return stored
+
+            if self._payments.get(provider_payment_id) != ProviderStatus.CAPTURED:
+                raise ProviderError("Payment is not captured")
+
+            captured_amount = self._captured_amounts[provider_payment_id]
+            refunded_amount = self._refunded_amounts.get(provider_payment_id, 0)
+            if refunded_amount + amount > captured_amount:
+                result = ProviderResult(
+                    ProviderStatus.DECLINED,
+                    provider_payment_id,
+                    failure_code="refund_exceeds_captured",
+                    failure_message="Refund exceeds the captured amount",
+                )
+                self._results[idempotency_key] = result
+                return result
+
+            simulation = self.simulate_next_refund
+            self.simulate_next_refund = None
+            if simulation == "decline":
+                result = ProviderResult(
+                    ProviderStatus.DECLINED,
+                    provider_payment_id,
+                    failure_code="refund_declined",
+                    failure_message="Refund was declined",
+                )
+                self._results[idempotency_key] = result
+                return result
+
+            provider_refund_id = f"mock_ref_{uuid4().hex}"
+            result = ProviderResult(
+                ProviderStatus.REFUNDED,
+                provider_payment_id,
+                provider_refund_id=provider_refund_id,
+            )
+            self._refunded_amounts[provider_payment_id] = refunded_amount + amount
+            self._results[idempotency_key] = result
+            if simulation == "timeout":
+                raise ProviderTimeoutError("Refund response timed out")
             return result
 
     def void(self, *, provider_payment_id: str, idempotency_key: str) -> ProviderResult:

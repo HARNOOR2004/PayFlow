@@ -209,3 +209,127 @@ def test_lookup_reflects_capture() -> None:
 
     assert lookup is not None and lookup.status == ProviderStatus.CAPTURED
     assert lookup.provider_payment_id == authorized.provider_payment_id
+
+
+def captured_provider_payment(amount: int = 100) -> tuple[MockProvider, str]:
+    """Create a mock provider payment and capture it for refund tests."""
+    provider = MockProvider()
+    authorized = provider.authorize(
+        amount=amount,
+        currency="INR",
+        payment_method="tok_success",
+        reference="refund-test",
+        idempotency_key="refund-authorize",
+    )
+    assert authorized.provider_payment_id is not None
+    provider.capture(
+        provider_payment_id=authorized.provider_payment_id,
+        amount=amount,
+        idempotency_key="refund-capture",
+    )
+    return provider, authorized.provider_payment_id
+
+
+def test_refund_requires_captured_payment_and_tracks_amount() -> None:
+    provider, provider_payment_id = captured_provider_payment(100)
+
+    result = provider.refund(
+        provider_payment_id=provider_payment_id,
+        amount=40,
+        reference="refund-1",
+        idempotency_key="refund-1",
+    )
+
+    assert result.status == ProviderStatus.REFUNDED
+    assert result.provider_refund_id is not None
+    assert result.provider_refund_id.startswith("mock_ref_")
+    assert provider._refunded_amounts[provider_payment_id] == 40
+
+    authorized_provider = MockProvider()
+    authorized = authorized_provider.authorize(
+        amount=100,
+        currency="INR",
+        payment_method="tok_success",
+        reference="not-captured",
+        idempotency_key="not-captured-auth",
+    )
+    assert authorized.provider_payment_id is not None
+    with pytest.raises(ProviderError):
+        authorized_provider.refund(
+            provider_payment_id=authorized.provider_payment_id,
+            amount=10,
+            reference="refund-2",
+            idempotency_key="refund-2",
+        )
+
+
+def test_refund_rejects_amount_above_captured_remainder() -> None:
+    provider, provider_payment_id = captured_provider_payment(100)
+    provider.refund(
+        provider_payment_id=provider_payment_id,
+        amount=70,
+        reference="refund-1",
+        idempotency_key="refund-1",
+    )
+
+    result = provider.refund(
+        provider_payment_id=provider_payment_id,
+        amount=40,
+        reference="refund-2",
+        idempotency_key="refund-2",
+    )
+
+    assert result.status == ProviderStatus.DECLINED
+    assert result.failure_code == "refund_exceeds_captured"
+    assert provider._refunded_amounts[provider_payment_id] == 70
+
+
+def test_refund_is_idempotent_per_key() -> None:
+    provider, provider_payment_id = captured_provider_payment(100)
+    args = {
+        "provider_payment_id": provider_payment_id,
+        "amount": 50,
+        "reference": "refund-1",
+        "idempotency_key": "refund-same-key",
+    }
+
+    first = provider.refund(**args)
+    second = provider.refund(**args)
+
+    assert second is first
+    assert provider._refunded_amounts[provider_payment_id] == 50
+    assert provider.calls.count(("refund", "refund-same-key")) == 2
+
+
+def test_refund_timeout_records_result_for_same_key_retry() -> None:
+    provider, provider_payment_id = captured_provider_payment(100)
+    provider.simulate_next_refund = "timeout"
+    args = {
+        "provider_payment_id": provider_payment_id,
+        "amount": 50,
+        "reference": "refund-timeout",
+        "idempotency_key": "refund-timeout",
+    }
+
+    with pytest.raises(ProviderTimeoutError):
+        provider.refund(**args)
+    retry = provider.refund(**args)
+
+    assert retry.status == ProviderStatus.REFUNDED
+    assert provider._refunded_amounts[provider_payment_id] == 50
+
+
+def test_refund_decline_records_no_amount() -> None:
+    provider, provider_payment_id = captured_provider_payment(100)
+    provider.simulate_next_refund = "decline"
+
+    result = provider.refund(
+        provider_payment_id=provider_payment_id,
+        amount=50,
+        reference="refund-decline",
+        idempotency_key="refund-decline",
+    )
+
+    assert result.status == ProviderStatus.DECLINED
+    assert result.failure_code == "refund_declined"
+    assert provider._refunded_amounts.get(provider_payment_id, 0) == 0
