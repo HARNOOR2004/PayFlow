@@ -1,0 +1,49 @@
+name: PayFlow CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: payflow
+          POSTGRES_PASSWORD: payflow123
+          POSTGRES_DB: payflow
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U payflow -d payflow"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql+psycopg://payflow:payflow123@localhost:5432/payflow
+      ENVIRONMENT: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+        working-directory: backend
+      - name: Create test database
+        run: PGPASSWORD=payflow psql -h localhost -U payflow -d payflow -c "CREATE DATABASE payflow_test;"
+      - name: Apply migrations
+        run: alembic upgrade head
+        working-directory: backend
+      - name: Check migration metadata
+        run: alembic check
+        working-directory: backend
+      - name: Run tests
+        run: python -m pytest -q
+        working-directory: backend

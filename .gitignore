@@ -5,3 +5,16 @@ __pycache__/
 .pytest_cache/
 node_modules/
 .vscode/
+**/.venv/
+**/__pycache__/
+**/.pytest_cache/
+**/.env
+**/node_modules/
+**/.vscode/
+.DS_Store
+Thumbs.db
+*.log
+*.swp
+*~
+
+docs/interview-notes.md
