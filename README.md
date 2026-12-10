@@ -1,6 +1,6 @@
 # PayFlow
 
-[![CI](https://github.com/OWNER/REPO/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/ci.yml)
+[![CI](https://github.com/HARNOOR2004/PayFlow/actions/workflows/ci.yml/badge.svg)](https://github.com/HARNOOR2004/PayFlow/actions/workflows/ci.yml)
 
 PayFlow is a learning-oriented payment processing backend built with FastAPI, PostgreSQL, SQLAlchemy 2.x, and Alembic. It models merchant-scoped payments, provider authorization and capture, idempotent requests, signed webhook delivery, refunds, and an append-only double-entry ledger. The included provider is an in-memory mock; no real payment service is connected.
 
@@ -256,8 +256,7 @@ python -m scripts.send_mock_webhook --payment-id <payment-id> --type refund.succ
 - The system has no fees, payouts, or frontend.
 - Capture timeouts have no automatic sync recovery endpoint; a provider capture webhook can complete the payment. The sync route currently resolves pending authorization results.
 - The built-in webhook secret is for development only. Production settings now reject it and reject secrets shorter than 32 characters; deployment must provide a custom secret through environment configuration.
-- The demo uses sync before its authorization notification because the timed-out provider ID is private to the API process. A durable shared provider record or an operator-visible recovery contract would make that demonstration path cleaner.
 
 ## CI
 
-The GitHub Actions workflow runs PostgreSQL-backed tests on pushes and pull requests to `main`. The badge URL at the top is a placeholder; replace `OWNER/REPO` with the GitHub owner and repository name.
+The GitHub Actions workflow runs PostgreSQL-backed tests on pushes and pull requests to `main`.
