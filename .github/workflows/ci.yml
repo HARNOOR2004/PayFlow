@@ -37,7 +37,7 @@ jobs:
         run: python -m pip install -r requirements.txt
         working-directory: backend
       - name: Create test database
-        run: PGPASSWORD=payflow psql -h localhost -U payflow -d payflow -c "CREATE DATABASE payflow_test;"
+        run: PGPASSWORD=payflow123 psql -h localhost -U payflow -d payflow -c "CREATE DATABASE payflow_test;"
       - name: Apply migrations
         run: alembic upgrade head
         working-directory: backend
