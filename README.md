@@ -86,7 +86,7 @@ sequenceDiagram
     A->>D: Commit PENDING
     A->>P: authorize
     P--xA: Response times out
-    A-->>C: 202 PENDING; outcome unknown
+    A-->>C: 202 PENDING, outcome unknown
     alt Provider delivers a signed event
         P->>A: POST /webhooks/mock with signed payment event
         A->>D: Persist event, CAS payment, commit result
